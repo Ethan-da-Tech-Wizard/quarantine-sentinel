@@ -10,8 +10,10 @@ from __future__ import annotations
 ## Standard date, hash, filesystem, and serialization utilities
 import datetime
 import hashlib
+import hmac
 import json
 import os
+import re
 import shutil
 import stat
 import uuid
@@ -193,6 +195,28 @@ class QuarantineVault:
         ## Atomically replace index file to prevent partial write corruption
         os.replace(tmp_file, self.index_file)
 
+    def _validate_quarantine_id(self, quarantine_id: str) -> Path:
+        """Validate quarantine_id format and enforce containment within payloads_dir."""
+        if not isinstance(quarantine_id, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", quarantine_id):
+            raise ValueError(f"Invalid quarantine_id: {quarantine_id!r}")
+        payloads_root = self.payloads_dir.resolve()
+        item_dir = (self.payloads_dir / quarantine_id).resolve()
+        if not item_dir.is_relative_to(payloads_root) or item_dir == payloads_root:
+            raise ValueError(f"Quarantine path escapes vault payloads directory: {quarantine_id!r}")
+        return item_dir
+
+    @staticmethod
+    def _verify_receipt_digest(receipt: QuarantineReceipt) -> bool:
+        """Verify that a receipt's cryptographic self-digest matches its fields."""
+        receipt_dict = receipt.to_dict()
+        recorded_digest = receipt_dict.pop("receipt_digest", "")
+        if not isinstance(recorded_digest, str) or not recorded_digest:
+            return False
+        calc_digest = hashlib.sha256(
+            json.dumps(receipt_dict, sort_keys=True).encode("utf-8")
+        ).hexdigest()
+        return hmac.compare_digest(recorded_digest, calc_digest)
+
     def quarantine(
         self,
         source_path: Union[str, Path],
@@ -213,16 +237,21 @@ class QuarantineVault:
         8. Write immutable audit `receipt.json` inside the quarantine folder.
         9. Update vault index.
         """
-        ## Resolve absolute path of source file
-        src = Path(source_path).resolve()
+        ## Defensive verification: Reject symlinks and non-regular files BEFORE resolving
+        raw = Path(source_path)
+        if raw.is_symlink():
+            raise ValueError("Refusing to quarantine symlink")
 
-        ## Defensive verification: Ensure file exists
-        if not src.exists():
-            raise FileNotFoundError(f"Source file to quarantine does not exist: {src}")
+        try:
+            raw_stat = os.lstat(raw)
+        except FileNotFoundError:
+            raise FileNotFoundError(f"Source file to quarantine does not exist: {raw}")
 
-        ## Defensive verification: Prevent attempting to quarantine directory nodes
-        if not src.is_file():
-            raise ValueError(f"Source path is not a regular file: {src}")
+        if not stat.S_ISREG(raw_stat.st_mode):
+            raise ValueError(f"Source path is not a regular file: {raw}")
+
+        ## Resolve absolute path of verified regular source file
+        src = raw.resolve()
 
         ## Step 2: Compute ThreatReport if not supplied by caller
         if report is None:
@@ -345,7 +374,8 @@ class QuarantineVault:
         """
         Retrieve and validate a quarantine receipt by its ID.
         """
-        receipt_file = self.payloads_dir / quarantine_id / "receipt.json"
+        item_dir = self._validate_quarantine_id(quarantine_id)
+        receipt_file = item_dir / "receipt.json"
         if not receipt_file.exists():
             raise KeyError(f"Quarantine receipt not found for ID: {quarantine_id}")
 
@@ -453,13 +483,27 @@ class QuarantineVault:
         6. Restore original POSIX permission bits (st_mode) recorded in receipt.
         7. Update receipt status and vault index to 'RESTORED'.
         """
-        item_dir = self.payloads_dir / quarantine_id
+        item_dir = self._validate_quarantine_id(quarantine_id)
         payload_file = item_dir / "payload.bin"
         receipt = self.get_receipt(quarantine_id)
 
         ## Verify item has not already been restored
         if receipt.status == "RESTORED":
             raise ValueError(f"Payload '{quarantine_id}' has already been restored.")
+
+        ## Verify receipt cryptographic self-digest before restoring
+        if not self._verify_receipt_digest(receipt):
+            raise ValueError(
+                f"CRITICAL: Receipt integrity failure for '{quarantine_id}'! "
+                "Tampered receipt digest detected. Restoration aborted."
+            )
+
+        ## Sanitize original filename from receipt
+        safe_name = Path(receipt.original_filename).name
+        if not safe_name or safe_name in (".", ".."):
+            raise ValueError(
+                f"Refusing to restore unsafe original filename: {receipt.original_filename!r}"
+            )
 
         ## Verify payload exists on disk
         if not payload_file.exists():
@@ -480,13 +524,23 @@ class QuarantineVault:
             os.chmod(payload_file, 0o000)
             raise
 
-        ## Step 4: Resolve destination path
+        ## Step 4: Resolve destination path with containment check
         if destination_path:
             dest = Path(destination_path).resolve()
             if dest.is_dir():
-                dest = dest / receipt.original_filename
+                dest_dir = dest
+                dest = (dest_dir / safe_name).resolve()
+                if not dest.is_relative_to(dest_dir):
+                    raise ValueError(
+                        f"Restored destination path escapes target directory: {dest}"
+                    )
         else:
-            dest = Path(receipt.original_path).resolve()
+            dest_dir = Path(receipt.original_path).resolve().parent
+            dest = (dest_dir / safe_name).resolve()
+            if not dest.is_relative_to(dest_dir):
+                raise ValueError(
+                    f"Restored destination path escapes original directory: {dest}"
+                )
 
         ## Ensure parent directory exists
         dest.parent.mkdir(parents=True, exist_ok=True)
@@ -498,10 +552,10 @@ class QuarantineVault:
             shutil.copy2(payload_file, dest)
             payload_file.unlink()
 
-        ## Step 6: Restore original POSIX permission bits
+        ## Step 6: Restore POSIX permission bits (strip SUID/SGID/sticky/world-write)
         try:
-            restored_mode = int(receipt.original_mode_octal, 8)
-            os.chmod(dest, restored_mode)
+            safe_mode = int(receipt.original_mode_octal, 8) & 0o755
+            os.chmod(dest, safe_mode)
         except (ValueError, OSError):
             os.chmod(dest, 0o644)
 
