@@ -32,6 +32,12 @@ python3 -m sentinel quarantine ~/Downloads
 python3 -m sentinel receipts
 ```
 
+## Live Execution Proof (Real Run)
+
+Real terminal output from scanning a clean directory containing a synthetic ELF-header double-extension file (`invoice.pdf.exe`) alongside a benign text file (`notes.txt`), followed by a `--dry-run` quarantine preview:
+
+![Real live terminal run of quarantine-sentinel](assets/live-run-screenshot.png)
+
 ## Visual Walkthrough & Execution Previews
 
 ### 1. Deep Binary Masquerade Detection
