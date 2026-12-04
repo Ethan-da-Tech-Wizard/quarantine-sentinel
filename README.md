@@ -1,6 +1,36 @@
 # Quarantine Sentinel
 
-A Python project for inspecting files and moving selected files into a quarantine vault, with receipts and a restore workflow. It uses file characteristics and rules to identify items for review.
+[![CI](https://github.com/Ethan-da-Tech-Wizard/quarantine-sentinel/actions/workflows/ci.yml/badge.svg)](https://github.com/Ethan-da-Tech-Wizard/quarantine-sentinel/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+![Dependencies: Zero | Python Stdlib](https://img.shields.io/badge/Dependencies-Zero%20%7C%20Python%20Stdlib-brightgreen.svg)
+![Privacy: 100% Offline](https://img.shields.io/badge/Privacy-100%25%20Offline-success.svg)
+
+A zero-dependency Python security tool for inspecting untrusted files and isolating suspicious items in a hardened quarantine vault, complete with SHA-256 audit receipts and a safe restore workflow.
+
+## Why Use This? (Plain English)
+
+- **Catches disguised files before you click:** Inspects downloads and directories for spoofed extensions, magic-byte mismatches (like an executable disguised as a PDF or image), macro-enabled documents, and symlink tricks.
+- **Locks threats in a safe quarantine vault:** Moves suspicious files into an isolated vault with `chmod 0000` permissions (no read, write, or execute) and records SHA-256 audit receipts so you can verify or safely restore files later.
+- **100% offline, zero third-party dependencies:** Built strictly on the Python 3.9+ standard library—no cloud uploads, no telemetry, and no external packages to install or trust.
+
+## 30-Second Quickstart
+
+Requires **Python 3.9+** (standard library only, no `pip install` needed):
+
+```sh
+git clone https://github.com/Ethan-da-Tech-Wizard/quarantine-sentinel.git
+cd quarantine-sentinel
+
+# 1. Scan a file or folder (read-only)
+python3 -m sentinel scan ~/Downloads --json
+
+# 2. Preview quarantine without moving files
+python3 -m sentinel quarantine ~/Downloads --dry-run
+
+# 3. Isolate flagged files into the chmod 0000 vault & list receipts
+python3 -m sentinel quarantine ~/Downloads
+python3 -m sentinel receipts
+```
 
 ## Visual Walkthrough & Execution Previews
 
